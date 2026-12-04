@@ -9,8 +9,8 @@
   en: 1387c4505dde2faf
   zh: 48570fa1c13d6910
 /session-persistence-event-catalog/persistence-type-fingerprints:
-  en: 8da79d529a2d3300
-  zh: 331fcf5396c0d184
+  en: 5abde8f629f88134
+  zh: 8e5f0f5c50e97bef
 /session-persistence-event-catalog/event-envelope:
   en: 7b7caed05ef68351
   zh: 07ea9ddacce164d1
@@ -69,17 +69,17 @@
   en: 880f15be2fc5852a
   zh: 880f15be2fc5852a
 /session-persistence-event-catalog/events/compaction/compaction-end-log-only:
-  en: ece48ed752df3e98
-  zh: 3143dd8ca601b918
+  en: 8dfc97706d388c8b
+  zh: 7e20f62782205de2
 /session-persistence-event-catalog/events/compaction/compaction-prune-log-only:
-  en: 4c30767cbce7c15a
-  zh: 3a4acbcb0e0eb85f
+  en: b6706064c86051cc
+  zh: 4eac4628b5554fd7
 /session-persistence-event-catalog/events/compaction/compaction-start-log-only:
-  en: 5050e06fc9816475
-  zh: 06ac4a38fb30c287
+  en: 84f4796d6d100d53
+  zh: 4aee00b0048a83ee
 /session-persistence-event-catalog/events/compaction/compaction-summary-log-only:
-  en: ed9405189dc8c5e6
-  zh: f078e8d2cae4d0ca
+  en: e45ed0596b2c38eb
+  zh: 570ca6a398232e5a
 /session-persistence-event-catalog/events/deliverables:
   en: 501dcee7db8f8117
   zh: 501dcee7db8f8117
@@ -1245,8 +1245,11 @@
   en: 3e36e2f29ff1b506
   zh: 3dcc1a1dced59d9f
 /session-persistence-event-catalog/resolved-persistence-types/presentedfile~2:
-  en: cecc6e0a9d260967
-  zh: 3b68a6c9b81b2885
+  en: b5738574c2cac92f
+  zh: afa01279c602107b
+/session-persistence-event-catalog/resolved-persistence-types/pressuregatereading:
+  en: c7df8229eba75e9a
+  zh: 8ef978c787a116c8
 /session-persistence-event-catalog/resolved-persistence-types/ptcdispatcheventdata:
   en: f50033a72b732237
   zh: ef0dc4a66b6f414a
@@ -1560,17 +1563,17 @@
   en: 87b03e1c73d2a326
   zh: d7b9f06863cad891
 /session-persistence-event-catalog/resolved-persistence-types/compactionid-error-sourcecommandid-turn:
-  en: 96152fe81878819f
-  zh: 4500b4175f1a75f1
+  en: 1702bf0102bed74f
+  zh: e8eb923246bc1f73
 /session-persistence-event-catalog/resolved-persistence-types/compactionid-llmstreamcall-maxtokens-model:
   en: e09878c92be35a9e
   zh: cfae949bc46d026a
 /session-persistence-event-catalog/resolved-persistence-types/compactionid-maxtokens-model-provider:
-  en: 45f1d815198508e1
-  zh: 5c2818b0e38e1356
-/session-persistence-event-catalog/resolved-persistence-types/compactionid-sourcecommandid-turn:
-  en: 4e49d16788ac2266
-  zh: 741b64ae662a6673
+  en: 4cd00b2f4385d840
+  zh: f0c3761056ea5da7
+/session-persistence-event-catalog/resolved-persistence-types/compactionid-pressuregate-sourcecommandid-turn:
+  en: 123474a450b9a2ec
+  zh: 842d3b07e5ae71ec
 /session-persistence-event-catalog/resolved-persistence-types/contentindex-name-noticeindex-order:
   en: 9a09c926e253e127
   zh: ae6b5205b716c266
@@ -1602,8 +1605,8 @@
   en: cc0470d67a4b8745
   zh: b7d54c9b9a89feef
 /session-persistence-event-catalog/resolved-persistence-types/end-start:
-  en: 4b7a8793663d3fef
-  zh: 249459c825d330c3
+  en: a9538eec8bbbf40c
+  zh: 1c084724cefd0067
 /session-persistence-event-catalog/resolved-persistence-types/endseq-op-startseq:
   en: 4fae032f9564961e
   zh: 8be6e9bfb7a3537b
@@ -2109,8 +2112,8 @@
   en: 7caf641914006315
   zh: e013bdb26d2b0ab8
 /session-persistence-event-catalog/resolved-persistence-types/shadowedrange-shadowedseqs-shadowedtokencount:
-  en: 7a2ab7b62244f43b
-  zh: 1084e3f8876feebc
+  en: a41bb277f4431b73
+  zh: f7674eb2e6e10c18
 /session-persistence-event-catalog/resolved-persistence-types/step-stream-turn:
   en: 46f4c0c46d17894f
   zh: 445457102783a9fe
@@ -2172,11 +2175,11 @@
   en: 4fe43b168566ae84
   zh: 1a041890f87409f3
 /session-persistence-event-catalog/resolved-persistence-types/type-compaction-prune:
-  en: 65d2a09449403f70
-  zh: 7aa4063a4f997092
+  en: 4520ff98972fbbe3
+  zh: 497f62d59d669999
 /session-persistence-event-catalog/resolved-persistence-types/type-compaction-start:
-  en: 184ea1eef46cb0cc
-  zh: ad2a7b77040a0448
+  en: 6c55a2086f889a57
+  zh: 92463a5dd7822147
 /session-persistence-event-catalog/resolved-persistence-types/type-compaction-summary:
   en: ba73fb10b7e2ffc9
   zh: 8d5c97e63e5f16da

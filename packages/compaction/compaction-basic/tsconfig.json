@@ -4,19 +4,27 @@
     "rootDir": "src",
     "outDir": "lib/types"
   },
-  "include": ["src"],
+  "include": [
+    "src"
+  ],
   "references": [
     {
-      "path": "../../util/brand"
+      "path": "../../../vendor/cordis"
     },
     {
       "path": "../../../vendor/cosmokit"
     },
     {
-      "path": "../../../vendor/cordis"
+      "path": "../../../vendor/schemastery"
     },
     {
-      "path": "../../../vendor/schemastery"
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../core/session"
+    },
+    {
+      "path": "../../interaction/commands"
     },
     {
       "path": "../../llm/llm"
@@ -25,19 +33,19 @@
       "path": "../../llm/token-meter"
     },
     {
-      "path": "../../core/session"
-    },
-    {
       "path": "../../session/session-projection"
     },
     {
-      "path": "../../core/agent"
+      "path": "../../spill/spill-policy"
     },
     {
-      "path": "../../interaction/commands"
+      "path": "../../util/brand"
     },
     {
       "path": "../compaction"
+    },
+    {
+      "path": "../compaction-tool-result-expiry"
     },
     {
       "path": "../compaction-tool-result-pruner"

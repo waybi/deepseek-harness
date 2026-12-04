@@ -159,6 +159,12 @@ async function harness(toolSteps: number): Promise<{ ctx: Context; compact: Repr
     retainTokens: 50,
     maxTokens: 8192,
     compactionRetries: 1,
+    // A runaway tool turn never advances the turn count, so the interval gate
+    // alone would hold compaction off until the hard ceiling; these loop repros
+    // price ungated pressure.
+    minIntervalTurns: 0,
+    minGrowthTokens: 0,
+    minReclaimTokens: 0,
   })
   return { ctx, compact }
 }
@@ -559,7 +565,10 @@ describe('summary route after a switch to a model that undercounts in the estima
     await ctx.plugin(TokenMeter)
     const adapter = new TwoWindowAdapter()
     ctx.llm.registerAdapter(['big', 'small', 'other'], adapter)
-    const compact = new BasicCompactionEngine(ctx, { headroomTokens: 0, maxTokens: 64, maxOverflowRetries })
+    const compact = new BasicCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 64, maxOverflowRetries,
+      minIntervalTurns: 0, minGrowthTokens: 0, minReclaimTokens: 0,
+    })
     const agent = await ctx.agentLoop.create(brandString<SessionId>(`switch-${maxOverflowRetries}`), { provider: 'big', model: 'big' })
     const prompt = async (text: string): Promise<void> => {
       agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))

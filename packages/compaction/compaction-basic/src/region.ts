@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
+import type { CompactionId, PressureGateReading } from '@deepseek-ai/dsh-compaction/types'
 import {
   ManualCompactionError,
   compactCheckpointSource,
@@ -62,6 +62,8 @@ interface CompactionTransactionOptions {
   readonly flush?: () => Promise<void>
   /** Manual command that initiated this transaction, when present. */
   readonly sourceCommandId?: CommandId
+  /** Gate readings that cleared an automatic pressure compaction, recorded on the bracket. */
+  readonly pressureGate?: PressureGateReading
 }
 
 interface CompactionEntryState {
@@ -207,6 +209,7 @@ export async function compactSurfaceRegion(
     compactionId,
     ...options.sourceCommandId === undefined ? {} : { sourceCommandId: options.sourceCommandId },
     turn: owner,
+    ...options.pressureGate === undefined ? {} : { pressureGate: options.pressureGate },
   }
   const startEvent = session.append('compaction/start', lifecycle)
   const assertStable: StabilityCheck = options.stability === 'whole-surface'

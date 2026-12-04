@@ -7,8 +7,9 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
-import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
+import type { CompactionResult, CompactionTrigger, PressureGateReading } from '@deepseek-ai/dsh-compaction'
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
@@ -17,6 +18,8 @@ import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-ag
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 // Type-only: makes the optional sibling service available to `ctx.get()`.
 import type {} from '@deepseek-ai/dsh-compaction-tool-result-pruner'
+// Type-only: makes the optional expiry sibling service available to `ctx.get()`.
+import type {} from '@deepseek-ai/dsh-compaction-tool-result-expiry'
 import { answeredRouteProjectionDefinition } from './answered-route.ts'
 import type { AnsweredRoute } from './answered-route.ts'
 import {
@@ -111,6 +114,8 @@ const summarizationModelSchema = z.string()
 const maxTokensSchema = z.number().step(1).min(1)
 const compactionRetriesSchema = z.number().step(1).min(0)
 const maxOverflowRetriesSchema = z.number().step(1).min(0)
+const staleCacheMsSchema = z.number().step(1).min(0)
+const pressureGateSchema = z.number().step(1).min(0)
 
 const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
   provider: z.string().required(),
@@ -139,6 +144,7 @@ export class BasicCompactionEngine extends CompactionEngine {
 
   static Config: z<BasicCompactionConfig> = z.object({
     thresholdRatio: thresholdRatioSchema,
+    staleCacheMs: staleCacheMsSchema,
     headroomTokens: headroomTokensSchema,
     retainRatio: retainRatioSchema,
     retainTokens: retainTokensSchema,
@@ -149,6 +155,10 @@ export class BasicCompactionEngine extends CompactionEngine {
     maxOverflowRetries: maxOverflowRetriesSchema,
     modelPolicies: z.array(modelPolicy),
     auto: z.boolean(),
+    minIntervalTurns: pressureGateSchema,
+    minGrowthTokens: pressureGateSchema,
+    minReclaimTokens: pressureGateSchema,
+    maxDeferredSteps: pressureGateSchema,
   })
 
   /** Resolved and validated compaction configuration. */
@@ -157,6 +167,14 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly warnedPressureConfigTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
+  /** Turn and pre-compaction measurement of the last automatic pressure compaction, per session. */
+  private readonly lastPressureCompaction = new WeakMap<Session, { turn: number; tokens: number }>()
+  /** Turn of the latest pre-step seen, per session; the pressure gates price against it. */
+  private readonly currentTurn = new WeakMap<Session, number>()
+  /** Steps of the current turn the time-based pressure gates already deferred, per session. */
+  private readonly deferredSteps = new WeakMap<Session, { turn: number | undefined; count: number }>()
+  /** Append time of the latest settlement whose usage reported a cache read, per session. */
+  private readonly lastSettlementTime = new WeakMap<Session, number>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
   private readonly answeredRoute: Promise<ProjectionHandle<AnsweredRoute>>
 
@@ -189,9 +207,10 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
 
     ctx.on('agent/pre-step', async (
-      { agent, signal, modelSelection },
+      { agent, turn, signal, modelSelection },
       next,
     ): Promise<PreStepDecision> => {
+      this.currentTurn.set(agent.session, turn)
       if (signal.aborted) return next()
       const switched = switchedHeader(agent.session.requestHeader(), modelSelection)
       if (switched !== undefined) {
@@ -230,9 +249,12 @@ export class BasicCompactionEngine extends CompactionEngine {
       if (status === 'idle') this.overflowRetries.delete(agent)
     })
     // A successful response starts a fresh overflow-recovery sequence even
-    // when tool calls continue the same turn into another request.
+    // when tool calls continue the same turn into another request. The same
+    // delivery stamps the settlement that the stale-cache check ages, because
+    // `event.time` is the durable append time of that settlement.
     ctx.on('session/event', (session, event) => {
       if (event.type !== 'assistant/message') return
+      if (event.data.usage !== undefined) this.lastSettlementTime.set(session, event.time)
       const agent = this.overflowAgents.get(session)
       if (agent !== undefined) this.overflowRetries.delete(agent)
     })
@@ -330,7 +352,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       case 'pressure':
         return this.compactPressure(agent, header, signal, false)
       case 'context-overflow': {
-        this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
+        this.landFreePasses(agent.session)
         const measurement = this.ctx.tokenMeter.measure(agent.session)
         const range = selectCompactableRange(agent.session, measurement, 0)
         if (range === null) return null
@@ -353,7 +375,6 @@ export class BasicCompactionEngine extends CompactionEngine {
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session, header)
-    const prune = this.ctx.get('toolResultPruner')
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
     const targetKey = `${target.provider}/${target.model}`
@@ -371,11 +392,52 @@ export class BasicCompactionEngine extends CompactionEngine {
     )
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
-    // Once pressure qualifies, land the model-free pass before choosing a
+    // Every landed compaction rewrites history and discards the provider
+    // prompt-cache prefix, so pressure alone is not enough: the three gates
+    // below refuse a compaction that would land too soon, after too little
+    // growth, or for too little reclaimed room. Overflow recovery, model-switch
+    // checks, and manual `compactNow` bypass them; an already expired provider
+    // cache lifts the interval gate alone, because no prefix is left to keep.
+    const gate = this.pressureGate(
+      agent.session,
+      measurement,
+      spec.retainTokens,
+      this.cachePrefixExpired(agent.session, measurement, spec.thresholdTokens, policy.staleCacheMs),
+    )
+    if (gate.blocked !== undefined && !requireBelowThreshold) {
+      // Hard-ceiling fallback: the gates trade a little context for cache
+      // stability, never the request itself. Once the session reaches the
+      // window minus reserved output and headroom, deferring again would let
+      // the next request overflow, so the gates are ignored for this step.
+      if (measurement.totalTokens < spec.ceilingTokens) {
+        if (gate.timeBased) this.countDeferredStep(agent.session)
+        this.ctx.logger.info(`compaction (step pressure) deferred: ${gate.blocked}`)
+        return null
+      }
+      this.ctx.logger.warn(
+        'compaction (step pressure) gates bypassed at hard ceiling '
+        + `(${measurement.totalTokens} >= ${spec.ceilingTokens} tokens): ${gate.blocked}`,
+      )
+    }
+
+    // Once pressure qualifies, land the model-free passes before choosing a
     // summary range, then remeasure through the singleton replay fold.
-    if (prune !== undefined) {
-      prune.pruneSession(agent.session)
+    const tokensBefore = measurement.totalTokens
+    if (this.landFreePasses(agent.session)) {
       measurement = meter.measure(agent.session, header)
+      // A free pass that rewrote history discarded the prompt-cache prefix just
+      // like a summary would, so it counts as this session's last pressure
+      // compaction: the gates above then hold off the next rewrite. Without
+      // this, a pass that alone clears pressure left no record and the session
+      // rewrote its history again every time it regrew past the threshold.
+      this.lastPressureCompaction.set(agent.session, {
+        turn: this.currentTurn.get(agent.session) ?? 0,
+        tokens: tokensBefore,
+      })
+      this.deferredSteps.delete(agent.session)
+      this.ctx.logger.info(
+        `compaction (step pressure) free passes rewrote history: ${tokensBefore} -> ${measurement.totalTokens} tokens`,
+      )
     }
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
@@ -389,7 +451,12 @@ export class BasicCompactionEngine extends CompactionEngine {
           + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
         )
       }
-      result = await this.compactRegion(range.start, range.end, agent, signal)
+      result = await this.compactRegion(range.start, range.end, agent, signal, gate.reading)
+      this.lastPressureCompaction.set(agent.session, {
+        turn: this.currentTurn.get(agent.session) ?? 0,
+        tokens: tokensBefore,
+      })
+      this.deferredSteps.delete(agent.session)
       measurement = meter.measure(agent.session, header)
       if (measurement.totalTokens < spec.thresholdTokens) return result
     }
@@ -401,12 +468,149 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
+   * Land the model-free passes: the expiry batch (expiry normally confines its
+   * history rewrites to moments when the prompt-cache prefix is already lost,
+   * and compaction is such a moment), then the tool-result prune.
+   * @param session - session whose history the passes may rewrite.
+   * @returns true when either pass actually rewrote history.
+   */
+  private landFreePasses(session: Session): boolean {
+    let rewrote = false
+    const expiry = this.ctx.get('toolResultExpiry')
+    if (expiry !== undefined && expiry.sweepForCompaction(session).expired.length > 0) rewrote = true
+    const prune = this.ctx.get('toolResultPruner')
+    if (prune !== undefined && prune.pruneSession(session).pruned.length > 0) rewrote = true
+    return rewrote
+  }
+
+  /**
+   * Whether the provider prompt cache this session last read is old enough to
+   * count as gone, so the next history rewrite would not discard a cache the
+   * provider still holds.
+   *
+   * The token-meter measurement supplies the evidence: only a `usage` baseline
+   * carries provider-reported counts, and a positive `cacheReadTokens` on it
+   * proves the last settlement read the cache. The settlement's age comes from
+   * the append time this process observed for it; a session whose settlement
+   * was never observed here reports no age and keeps the gate. Pressure must
+   * also reach half the threshold, so an expired cache alone never pulls a
+   * compaction far below the pressure the gate throttles.
+   * @param session - session whose consumed model settlements are aged.
+   * @param measurement - current pressure and its provider usage anchor.
+   * @param thresholdTokens - resolved emergency threshold of the routed target.
+   * @param staleCacheMs - configured age after which the provider cache counts as gone.
+   * @returns whether the interval gate may yield for this pressure step.
+   */
+  private cachePrefixExpired(
+    session: Session,
+    measurement: TokenMeasurement,
+    thresholdTokens: number,
+    staleCacheMs: number,
+  ): boolean {
+    if (measurement.totalTokens < thresholdTokens / 2) return false
+    const { baseline } = measurement
+    if (baseline.kind !== 'usage' || (baseline.usage.cacheReadTokens ?? 0) <= 0) return false
+    const settledAt = this.lastSettlementTime.get(session)
+    if (settledAt === undefined) return false
+    return Date.now() - settledAt >= staleCacheMs
+  }
+
+  /**
+   * Price the three pressure gates against the last automatic pressure
+   * compaction of this session. Interval and growth gates stay open until a
+   * first compaction has landed in this process, and once `maxDeferredSteps`
+   * steps of the current turn were deferred by them; the reclaim gate reads
+   * the range `selectCompactableRange` would pick under the retained tail.
+   * @param session - session under pressure.
+   * @param measurement - current measurement the threshold check used.
+   * @param retainTokens - retained recent tail the summary range must respect.
+   * @param cacheExpired - whether an expired provider cache lifts the interval gate.
+   * @returns the gate readings, plus the first failed gate's diagnostic and
+   * whether it was a time-based gate (interval or growth) when blocked.
+   */
+  private pressureGate(
+    session: Session,
+    measurement: TokenMeasurement,
+    retainTokens: number,
+    cacheExpired: boolean,
+  ): { reading: PressureGateReading; blocked?: string; timeBased?: boolean } {
+    const { minIntervalTurns, minGrowthTokens, minReclaimTokens, maxDeferredSteps } = this.config
+    const last = this.lastPressureCompaction.get(session)
+    const turn = this.currentTurn.get(session)
+    const turnsSinceLast = last === undefined || turn === undefined ? null : turn - last.turn
+    const growthTokens = last === undefined ? null : measurement.totalTokens - last.tokens
+    const range = selectCompactableRange(session, measurement, retainTokens)
+    let reclaimTokens = 0
+    if (range !== null) {
+      for (const node of measurement.nodes) {
+        if (node.seq >= range.start && node.seq <= range.end) reclaimTokens += node.tokens
+      }
+    }
+    const reading: PressureGateReading = { turnsSinceLast, growthTokens, reclaimTokens }
+    const fmt = `(turnsSinceLast=${String(turnsSinceLast)}, growthTokens=${String(growthTokens)}, reclaimTokens=${reclaimTokens})`
+    let timeBlocked: string | undefined
+    if (turnsSinceLast !== null && turnsSinceLast < minIntervalTurns) {
+      // An expired provider cache is not worth waiting for: the interval gate
+      // exists so a rewrite does not discard a live prefix, and this session's
+      // last cache read is older than the provider's own retention. The growth
+      // and reclaim gates were never about the cache and still apply.
+      if (cacheExpired) {
+        this.ctx.logger.info(
+          `compaction (step pressure) minIntervalTurns ${minIntervalTurns} lifted by an expired `
+          + `prompt cache ${fmt}`,
+        )
+      } else {
+        timeBlocked = `minIntervalTurns ${minIntervalTurns} not reached ${fmt}`
+      }
+    }
+    if (timeBlocked === undefined && growthTokens !== null && growthTokens < minGrowthTokens) {
+      timeBlocked = `minGrowthTokens ${minGrowthTokens} not reached ${fmt}`
+    }
+    if (timeBlocked !== undefined) {
+      const deferred = this.deferredStepsInTurn(session)
+      if (deferred < maxDeferredSteps) return { reading, blocked: timeBlocked, timeBased: true }
+      // One long turn of tool steps never advances the turn count, so the
+      // interval gate alone would hold until the hard ceiling while each step
+      // re-reads the oversized history. After the step budget, land it now.
+      this.ctx.logger.info(
+        `compaction (step pressure) time gates yield after ${deferred} deferred steps this turn: ${timeBlocked}`,
+      )
+    }
+    if (reclaimTokens < minReclaimTokens) {
+      return { reading, blocked: `minReclaimTokens ${minReclaimTokens} not reached ${fmt}` }
+    }
+    return { reading }
+  }
+
+  /**
+   * Steps of the current turn the time-based gates already deferred.
+   * @param session - session under pressure.
+   * @returns the count, or `0` when the record belongs to another turn.
+   */
+  private deferredStepsInTurn(session: Session): number {
+    const record = this.deferredSteps.get(session)
+    return record !== undefined && record.turn === this.currentTurn.get(session) ? record.count : 0
+  }
+
+  /**
+   * Record one more step of the current turn deferred by a time-based gate.
+   * @param session - session whose pressure step was deferred.
+   */
+  private countDeferredStep(session: Session): void {
+    this.deferredSteps.set(session, {
+      turn: this.currentTurn.get(session),
+      count: this.deferredStepsInTurn(session) + 1,
+    })
+  }
+
+  /**
    * Compact one inclusive positional range from the agent-owned surface using
    * the effective token meter for all retention and shrink pricing.
    * @param start - inclusive first surface-node seq.
    * @param end - inclusive last surface-node seq.
    * @param agent - owner of the target session, used by the summarizer.
    * @param signal - optional summarization cancellation signal.
+   * @param pressureGate - gate readings that cleared an automatic pressure compaction, recorded on `compaction/start`.
    * @returns the successful durable compaction result.
    */
   override async compactRegion(
@@ -414,6 +618,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     end: SessionSeq,
     agent: Agent,
     signal?: AbortSignal,
+    pressureGate?: PressureGateReading,
   ): Promise<CompactionResult> {
     return compactSurfaceRegion(
       this.regionDependencies(),
@@ -421,7 +626,11 @@ export class BasicCompactionEngine extends CompactionEngine {
       start,
       end,
       agent,
-      { owner: 'current-turn', stability: 'whole-surface' },
+      {
+        owner: 'current-turn',
+        stability: 'whole-surface',
+        ...pressureGate === undefined ? {} : { pressureGate },
+      },
       signal,
     )
   }

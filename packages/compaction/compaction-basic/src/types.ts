@@ -16,6 +16,8 @@ import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
 export interface CompactionPolicyConfig {
   /** Window fraction for pressure; capped at context window minus reserved output and `headroomTokens`. Defaults to `0.8`. */
   thresholdRatio?: number
+  /** Age after which a cache-hitting settlement's provider cache counts as gone, so the interval gate yields. Non-negative integer milliseconds; defaults to `3600000`. */
+  staleCacheMs?: number
   /** Additional pressure headroom beyond the routed output reservation. Non-negative integer; defaults to `65536`. */
   headroomTokens?: number
   /** Recent context retained as a fraction of context window minus reserved output tokens. Defaults to `0.16`. */
@@ -48,6 +50,14 @@ export interface BasicCompactionConfig extends CompactionPolicyConfig {
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
   auto?: boolean
+  /** Minimum turns between automatic pressure compactions; a stale provider cache lifts it. Defaults to `8`. */
+  minIntervalTurns?: number
+  /** Minimum estimated-token growth since the last automatic pressure compaction. Defaults to `20000`. */
+  minGrowthTokens?: number
+  /** Minimum estimated tokens a pressure compaction would reclaim. Defaults to `10000`. */
+  minReclaimTokens?: number
+  /** Steps of one turn the time-based gates may defer before they yield. Defaults to `8`. */
+  maxDeferredSteps?: number
 }
 
 /** Exactly one validated retention form. */
@@ -58,6 +68,7 @@ export type ResolvedRetention =
 /** Validated policy fields shared before and after exact-target matching. */
 interface ResolvedPolicyFields {
   readonly thresholdRatio: number
+  readonly staleCacheMs: number
   readonly headroomTokens: number
   readonly summarizationProvider: string
   readonly summarizationModel: string
@@ -70,6 +81,10 @@ interface ResolvedPolicyFields {
 export type ResolvedConfig = ResolvedPolicyFields & ResolvedRetention & {
   readonly modelPolicies: readonly Readonly<ModelCompactPolicyConfig>[]
   readonly auto: boolean
+  readonly minIntervalTurns: number
+  readonly minGrowthTokens: number
+  readonly minReclaimTokens: number
+  readonly maxDeferredSteps: number
 }
 
 /** Fully merged policy for one routed conversation target, before capacity scaling. */
@@ -83,4 +98,6 @@ export type ResolvedCompactSpec = Omit<ResolvedTargetPolicy, 'retainRatio' | 're
   readonly contextWindow: number
   readonly thresholdTokens: number
   readonly retainTokens: number
+  /** Pressure the gates never defer past: at or above it they are bypassed so the next request cannot overflow. */
+  readonly ceilingTokens: number
 }

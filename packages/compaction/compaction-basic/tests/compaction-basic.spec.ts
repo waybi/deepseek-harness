@@ -299,7 +299,13 @@ function service(
   config: BasicCompactionConfig = { auto: false },
   ctx = createContext(),
 ): TestCompactionEngine {
-  return new TestCompactionEngine(ctx, { headroomTokens: 0, maxTokens: 8192, ...config })
+  // Tests price ungated pressure: the production gates default on, so an
+  // explicit zero override keeps every legacy expectation immediate.
+  return new TestCompactionEngine(ctx, {
+    headroomTokens: 0, maxTokens: 8192,
+    minIntervalTurns: 0, minGrowthTokens: 0, minReclaimTokens: 0,
+    ...config,
+  })
 }
 
 async function compactIfNeeded(
@@ -317,6 +323,7 @@ describe('compact configuration and defaults', () => {
 
     expect(resolved).toEqual({
       thresholdRatio: 0.8,
+      staleCacheMs: 3_600_000,
       headroomTokens: 65_536,
       retainRatio: 0.16,
       summarizationProvider: '',
@@ -326,6 +333,10 @@ describe('compact configuration and defaults', () => {
       maxOverflowRetries: 1,
       modelPolicies: [],
       auto: true,
+      minIntervalTurns: 8,
+      minGrowthTokens: 20_000,
+      minReclaimTokens: 10_000,
+      maxDeferredSteps: 8,
     })
     expect(Object.isFrozen(resolved)).toBe(true)
   })
@@ -959,6 +970,9 @@ describe('optional model-free tool-result pruning', () => {
       auto: false,
       thresholdRatio: 0.8,
       retainTokens: 100,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const session = oversizedToolResult()
     const pruneSession = vi.spyOn(prune, 'pruneSession')
@@ -978,6 +992,9 @@ describe('optional model-free tool-result pruning', () => {
       auto: false,
       thresholdRatio: 0.5,
       retainTokens: 50,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const session = oversizedToolResult()
 
@@ -997,6 +1014,9 @@ describe('optional model-free tool-result pruning', () => {
       auto: false,
       thresholdRatio: 0.5,
       retainTokens: 50,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const session = toolConversation()
 
@@ -1014,6 +1034,9 @@ describe('optional model-free tool-result pruning', () => {
       auto: false,
       thresholdRatio: 0.5,
       retainTokens: 50,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const session = oversizedToolResult(3_000, true)
 
@@ -1831,7 +1854,9 @@ describe('model-switch pressure', () => {
     ctx.llm.registerAdapter(['small'], new ContextAdapter(1_000))
     ctx.llm.registerAdapter([MODEL], adapter)
     const compact = new BasicCompactionEngine(ctx, {
-      headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 100, ...config,
+      headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 100,
+      minIntervalTurns: 0, minGrowthTokens: 0, minReclaimTokens: 0,
+      ...config,
     })
     return { ctx, adapter, compact }
   }
@@ -2091,6 +2116,9 @@ describe('automatic listener and loader composition', () => {
       maxTokens: 8192,
       thresholdRatio: 0.5,
       retainTokens: 180,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const pressured = conversation(4)
     await preStep(ctx, agent(pressured, 'unconfigured-agent-fallback'))
@@ -2109,6 +2137,9 @@ describe('automatic listener and loader composition', () => {
       maxTokens: 8192,
       thresholdRatio: 0.5,
       retainTokens: 180,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const pressured = conversation(4)
     const compactIfNeeded = vi.spyOn(compact, 'compactIfNeeded')
@@ -2129,6 +2160,9 @@ describe('automatic listener and loader composition', () => {
       maxTokens: 8192,
       thresholdRatio: 0.5,
       retainTokens: 180,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     compact.error = 'temporary failure'
     const session = conversation(4)
@@ -2152,6 +2186,9 @@ describe('automatic listener and loader composition', () => {
       maxTokens: 8192,
       thresholdRatio: 0.5,
       retainTokens: 180,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const session = conversation(4)
 
@@ -2500,6 +2537,9 @@ describe('automatic listener and loader composition', () => {
       maxOverflowRetries: 0,
       thresholdRatio: 0.5,
       retainTokens: 180,
+      minIntervalTurns: 0,
+      minGrowthTokens: 0,
+      minReclaimTokens: 0,
     })
     const session = conversation(4)
     await preStep(ctx, agent(session, MODEL))

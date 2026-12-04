@@ -19,12 +19,16 @@ import type {
 /** Default request-pressure fraction for every routed model. */
 const DEFAULT_THRESHOLD_RATIO = 0.8
 
+/** Default age after which a cache-hitting settlement's provider cache counts as gone. */
+const DEFAULT_STALE_CACHE_MS = 3_600_000
+
 /** Default verbatim-tail fraction for every routed model. */
 const DEFAULT_RETAIN_RATIO = 0.16
 
 /** Fields shared by top-level defaults and exact-target overrides. */
 const POLICY_CONFIG_KEYS = [
   'thresholdRatio',
+  'staleCacheMs',
   'headroomTokens',
   'retainRatio',
   'retainTokens',
@@ -40,6 +44,10 @@ const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...POLICY_CONFIG_KEYS,
   'modelPolicies',
   'auto',
+  'minIntervalTurns',
+  'minGrowthTokens',
+  'minReclaimTokens',
+  'maxDeferredSteps',
 ])
 
 /** Complete exact-target override key set. */
@@ -97,6 +105,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
 
   return deepFreeze({
     thresholdRatio,
+    staleCacheMs: config.staleCacheMs ?? DEFAULT_STALE_CACHE_MS,
     headroomTokens,
     ...retention,
     summarizationProvider: config.summarizationProvider ?? '',
@@ -106,6 +115,10 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     modelPolicies,
     auto: config.auto ?? true,
+    minIntervalTurns: config.minIntervalTurns ?? 8,
+    minGrowthTokens: config.minGrowthTokens ?? 20_000,
+    minReclaimTokens: config.minReclaimTokens ?? 10_000,
+    maxDeferredSteps: config.maxDeferredSteps ?? 8,
   })
 }
 
@@ -128,6 +141,7 @@ export function resolveTargetPolicy(
   return deepFreeze({
     target: { provider: target.provider, model: target.model },
     thresholdRatio: override?.thresholdRatio ?? config.thresholdRatio,
+    staleCacheMs: override?.staleCacheMs ?? config.staleCacheMs,
     headroomTokens: override?.headroomTokens ?? config.headroomTokens,
     ...resolveRetention(override ?? {}, inheritedRetention),
     summarizationProvider: override?.summarizationProvider ?? config.summarizationProvider,
@@ -202,12 +216,25 @@ export function resolveCompactSpec(
       + `(${retainTokens}) must be less than threshold tokens ${thresholdTokens}`,
     )
   }
+  // The hard ceiling sits strictly between the threshold and the message
+  // budget. Normally it is the message budget minus headroom, keeping the full
+  // headroom as overflow margin. When headroom already caps the threshold (a
+  // small window or a large output reservation: 200K window with 32K reserved
+  // gives a 102,464 threshold), that value equals the threshold and the
+  // pressure gates could never defer anything; only then the ceiling takes the
+  // midpoint between threshold and message budget, splitting the remaining
+  // room between a gate window and an overflow margin.
+  const ceilingTokens = pressureBudgetTokens > thresholdTokens
+    ? pressureBudgetTokens
+    : thresholdTokens + Math.ceil((messageBudgetTokens - thresholdTokens) / 2)
   return deepFreeze({
     target: { ...policy.target },
     contextWindow,
     thresholdRatio: policy.thresholdRatio,
+    staleCacheMs: policy.staleCacheMs,
     thresholdTokens,
     retainTokens,
+    ceilingTokens,
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
     maxTokens: policy.maxTokens,
