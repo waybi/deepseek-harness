@@ -82,6 +82,7 @@
 | `event:tool/ptc-dispatch` | event | `d66e11dddf5dfa3c71547e2cbd7b0608824cd8d6243fc16f532017ff28e8fba5` | [`{ type: "tool/ptc-dispatch" }`](#persistence-type-sha256-d66e11dddf5dfa3c71547e2cbd7b0608824cd8d6243fc16f532017ff28e8fba5) |
 | `event:tool/ptc-dispatch-start` | event | `ec38b5949af8eacaf00df002f4acbe344f934f8a061e9cdc65a52a48e5f6dd93` | [`{ type: "tool/ptc-dispatch-start" }`](#persistence-type-sha256-ec38b5949af8eacaf00df002f4acbe344f934f8a061e9cdc65a52a48e5f6dd93) |
 | `event:tool/result` | event | `7c9f44e90a0058f4cc532ae20dad0c10afa6eba22e70a6c79fc79490bad64397` | [`{ type: "tool/result" }`](#persistence-type-sha256-7c9f44e90a0058f4cc532ae20dad0c10afa6eba22e70a6c79fc79490bad64397) |
+| `event:tools/reveal` | event | `7f8f9df3947c286eb63d943fdb341b8d615fa862fdb23b15e659398a02662dc3` | [`{ type: "tools/reveal" }`](#persistence-type-sha256-7f8f9df3947c286eb63d943fdb341b8d615fa862fdb23b15e659398a02662dc3) |
 | `event:turn/end` | event | `0f8512903d94f57a4748fa1a2092e64342856796684e6b8343db685b192745ce` | [`{ type: "turn/end" }`](#persistence-type-sha256-0f8512903d94f57a4748fa1a2092e64342856796684e6b8343db685b192745ce) |
 | `event:turn/start` | event | `aa0957eca50aeb28bcd2e6930b95809926edacb550c8c340ba526ba6b861b3d8` | [`{ type: "turn/start" }`](#persistence-type-sha256-aa0957eca50aeb28bcd2e6930b95809926edacb550c8c340ba526ba6b861b3d8) |
 | `event:user/message` | event | `c234c1ee836693b406782c6dac3abfe3644abc814216ef765ff1bd08682ac1cf` | [`{ type: "user/message" }`](#persistence-type-sha256-c234c1ee836693b406782c6dac3abfe3644abc814216ef765ff1bd08682ac1cf) |
@@ -1257,6 +1258,24 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 ```
 
 来源：[`packages/workflow/tool-workflow/src/types.ts:47`](../packages/workflow/tool-workflow/src/types.ts)
+
+### `tools/*`
+
+<a id="toolsreveal--log-only"></a>
+
+#### `tools/reveal` — log-only
+
+```ts persistence-catalog
+/**
+ * Deferred tools the model revealed through `tool_search`. Log-only, no
+ * `messageProjection` tag: the revealed set is folded from every such
+ * event in the log, so compaction never drops a reveal and a restarted
+ * process restores it.
+ */
+'tools/reveal': { names: string[] }
+```
+
+来源：[`packages/core/tools/src/tool-search.ts:34`](../packages/core/tools/src/tool-search.ts)
 
 ### `turn/*`
 
@@ -3064,6 +3083,14 @@ SHA-256: `2aed07493b1c65b6d00de5586da1e743cf501684b9ad43a1765fb4007d4ea456`
 SHA-256: `570e85022434613394418ad33e77e9f1f7a05699b33d0b62eae0677a638c3833`
 
 `"tool/result"`
+
+<a id="persistence-type-sha256-efe1055c20b9413d5ad1ab8775ace665939e81077ec4ffe5899a232870b02e0a"></a>
+
+### `"tools/reveal"`
+
+SHA-256: `efe1055c20b9413d5ad1ab8775ace665939e81077ec4ffe5899a232870b02e0a`
+
+`"tools/reveal"`
 
 <a id="persistence-type-sha256-4312134fc6f9cad507c31390bd3d147535492dd77621ec517c5e85f853d53a03"></a>
 
@@ -5494,7 +5521,7 @@ SHA-256: `43e311235aa537df1bacdd92d144df8a952337a76e9ac892cdf670f1a797bad8`
 
 SHA-256: `3cfc3a56502da1f8c6153c2c56657bab4b749056968634dd0991d325ec1c919f`
 
-来源：[`packages/core/tools/src/contracts.ts:411`](../packages/core/tools/src/contracts.ts)
+来源：[`packages/core/tools/src/contracts.ts:420`](../packages/core/tools/src/contracts.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -8300,7 +8327,7 @@ SHA-256: `c5228b7a55498d84f529591744a0ab26e0b93ade18a70a26db1377a1ecfa6b49`
 
 SHA-256: `8fcb0b44a575e998665c053643d1ab04c82f39253ebd190ac0c975b78e40b543`
 
-来源：[`packages/core/tools/src/index.ts:30`](../packages/core/tools/src/index.ts)
+来源：[`packages/core/tools/src/index.ts:32`](../packages/core/tools/src/index.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -8546,6 +8573,18 @@ SHA-256: `a408aa610f991ff3c5a60164145c756e551c38ef5c8faf136920738077fea7a7`
 | `name` | 必需 | `string` |
 | `noticeIndex` | 可选 | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
 | `state` | 必需 | `"retired"` |
+
+<a id="persistence-type-sha256-b59a207b68c4f5fde52f8ad9c0559cfc201b2ea6c07e89fb3920c646e7a0344f"></a>
+
+### `{ names }`
+
+SHA-256: `b59a207b68c4f5fde52f8ad9c0559cfc201b2ea6c07e89fb3920c646e7a0344f`
+
+来源：[`packages/core/tools/src/tool-search.ts:34`](../packages/core/tools/src/tool-search.ts)
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `names` | 必需 | [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) |
 
 <a id="persistence-type-sha256-11f70b595aa76897fc4e25a352bfa718c659f44b799e5aa14e84e5a38fe72912"></a>
 
@@ -9799,6 +9838,22 @@ SHA-256: `7c9f44e90a0058f4cc532ae20dad0c10afa6eba22e70a6c79fc79490bad64397`
 | `surfaceOp` | 必需 | [`SurfaceOp`](#persistence-type-sha256-335e242de1fcc17b6ca920fc420d71bec2d76e53e37955c00948b65ab77f05c5) |
 | `time` | 必需 | `number` |
 | `type` | 必需 | `"tool/result"` |
+
+<a id="persistence-type-sha256-7f8f9df3947c286eb63d943fdb341b8d615fa862fdb23b15e659398a02662dc3"></a>
+
+<a id="persistence-type-eventtoolsreveal"></a>
+
+### `{ type: "tools/reveal" }`
+
+SHA-256: `7f8f9df3947c286eb63d943fdb341b8d615fa862fdb23b15e659398a02662dc3`
+
+| 属性 | 存在性 | 类型 |
+|---|---|---|
+| `data` | 必需 | [`{ names }`](#persistence-type-sha256-b59a207b68c4f5fde52f8ad9c0559cfc201b2ea6c07e89fb3920c646e7a0344f) |
+| `ignorable` | 可选 | `true` |
+| `seq` | 必需 | `number` |
+| `time` | 必需 | `number` |
+| `type` | 必需 | `"tools/reveal"` |
 
 <a id="persistence-type-sha256-0f8512903d94f57a4748fa1a2092e64342856796684e6b8343db685b192745ce"></a>
 

@@ -529,9 +529,14 @@
 
     # ── rows every mode mounts, whose values each overlay may state ──────────────
 
-    # Shared tool definitions and the deployment’s native executor.
+    # Shared tool definitions and the deployment’s native executor. Rarely
+    # used tool families are deferred: their schemas are declared only after
+    # the model reveals them through `tool_search`, which keeps the
+    # per-request tool declaration small.
     - id: tools
       name: '@deepseek-ai/dsh-tools'
+      config:
+        deferred: ['de_*', 'de_coi_*', 'mcp__*', 'workflow']
 
     - id: tool-registry-native
       name: '@deepseek-ai/dsh-tool-registry-native'

@@ -16,6 +16,8 @@ import type { ToolCandidate, ToolSource } from './entries.ts'
 import type { ToolStep } from './step.ts'
 import { ToolExecutionPipeline } from './pipeline.ts'
 import { executeToolBatch } from './batch.ts'
+import { compileDeferredGroups, createToolSearchTool, renderToolSearchDescription, RevealLog, TOOL_SEARCH_NAME, toolsRevealedProjection } from './tool-search.ts'
+import type { Session } from '@deepseek-ai/dsh-session'
 
 declare module '@deepseek-ai/dsh-system-prompt' {
   interface AssembleContext {
@@ -110,11 +112,27 @@ class GuardLayer {
  * scope sees when it is selected; a native root offers them as model
  * entries, and a PTC root binds them in programs.
  */
+/** Resolved configuration of the tool registry service. */
+export interface ToolsConfig {
+  /** Removed. Mount a native or PTC root tool registry instead. */
+  mode?: never
+  /** Moved to the PTC tool registry configuration. */
+  maxParallelSubCalls?: never
+  /**
+   * Names of rarely used tools deferred behind `tool_search`: exact names,
+   * `prefix*` patterns, or `!pattern` exclusions. An explicit `exposure` on a
+   * definition wins over a pattern.
+   */
+  deferred?: readonly string[]
+}
+
 export class ToolsService extends Service implements ToolRegistry {
   static inject = ['systemPrompt']
   static Config = z.object({
     mode: z.never().description('Removed. Mount a native or PTC root tool registry instead.'),
     maxParallelSubCalls: z.never().description('Moved to the PTC tool registry configuration.'),
+    /** Names of rarely used tools whose schemas stay out of declarations until `tool_search` reveals them: exact names, `prefix*`, or `!pattern` exclusions. An explicit `exposure` on a definition wins over a pattern. */
+    deferred: z.array(z.string()).description('Tool names deferred behind tool_search: exact names, `prefix*` patterns, or `!pattern` exclusions.'),
   })
 
   /** Emit `tools/change` from this service's own context, which outlives a caller that unloads. */
@@ -126,6 +144,21 @@ export class ToolsService extends Service implements ToolRegistry {
   private readonly unscoped = {}
   private readonly guards = new ScopedLayers(() => new GuardLayer(), () => {})
   private viewing = false
+  /** Configured deferred-name lookup: the reveal group of a deferred name, or undefined. */
+  private readonly deferredGroup: (name: string) => string | undefined
+  /** Durable per-session record of revealed deferred tools. */
+  private readonly reveals = new RevealLog()
+  /** Reserved discovery transport executor, built on first need. */
+  private searchTransport: ToolDefinition | undefined
+  /** Whether the reserved transport is registered in the global layer. */
+  private searchTransportRegistered = false
+  /**
+   * The hidden set the latest assembly's tool provider computed for a scope.
+   * Providers run before sections render, so the `tools:search` section reads
+   * this note instead of querying the root a second time.
+   */
+  private readonly hiddenNotes = new WeakMap<object, ToolDefinition[]>()
+  private hiddenNoteUnscoped: ToolDefinition[] = []
   /** Whether `ctx.tools` is calling into a root, which must not read `ctx.tools`. */
   private callingRoot = false
   /** Roots that already include the registrations, which serve every scope that selects them. */
@@ -138,17 +171,134 @@ export class ToolsService extends Service implements ToolRegistry {
     getAll: scope => listToolCandidates(this.visible(scope)),
   }
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: ToolsConfig = {}) {
     super(ctx, 'tools')
+    this.deferredGroup = compileDeferredGroups(config.deferred ?? [])
     ctx.systemPrompt.tools(({ scope, toolStep }) => {
+      const { declared: partitioned, hidden } = this.partition(scope)
       const declared = toolStep !== undefined && toolStep.agent === scope
         ? toolStep.declarations
-        : this.getAll(scope)
+        : partitioned
+      this.noteHidden(scope, hidden)
       return {
-        schemas: declared.map(definition => projectToolSchema(definition, false)),
+        schemas: declared.map(definition => definition.name === TOOL_SEARCH_NAME && hidden.length > 0
+          ? { ...projectToolSchema(definition, false), description: renderToolSearchDescription(hidden) }
+          : projectToolSchema(definition, false)),
         knownNames: [...new Set([...declared.map(definition => definition.name), ...this.names(scope).known])],
       }
     })
+    ctx.systemPrompt.section({
+      name: 'tools:search',
+      order: ctx.systemPrompt.getSectionOrder('TOOLS_SEARCH'),
+      text: ({ scope }) => this.hiddenNote(scope).length > 0
+        ? `Some tools are registered but not declared to save context. If no declared tool fits a task, call \`${TOOL_SEARCH_NAME}\` with a short description of what you need; its description lists every hidden tool by name. A revealed tool stays available for the rest of the session.`
+        : '',
+    })
+    // The transport registers lazily, when a partition first hides a tool:
+    // mounts that defer nothing never see or resolve it, so empty-scope
+    // restriction diagnostics and raw root listings stay unchanged.
+  }
+
+  /**
+   * Durable reveals need the projection registry; a composition without one
+   * (minimal test mounts) still logs reveals but remembers them per process.
+   */
+  protected async [Service.init](): Promise<void> {
+    const projections = this.ctx.get('sessionProjections')
+    if (projections !== undefined) this.reveals.attach(await projections.register(toolsRevealedProjection))
+  }
+
+  /**
+   * Whether a visible definition is declared only after a `tool_search` reveal.
+   * @param definition - visible definition.
+   * @returns true when the definition is deferred for every scope.
+   */
+  private isDeferred(definition: ToolDefinition): boolean {
+    if (definition.exposure !== undefined) return definition.exposure === 'deferred'
+    return this.deferredGroup(definition.name) !== undefined
+  }
+
+  /**
+   * Reveal group of a deferred name: its configured pattern group, or the name
+   * itself for a definition deferred only through its own `exposure`.
+   * @param name - deferred tool name.
+   * @returns the group key shared by tools that reveal together.
+   */
+  private revealGroupOf(name: string): string {
+    return this.deferredGroup(name) ?? name
+  }
+
+  /** Revealed names for a scope, or an empty set when the scope carries no session. */
+  private revealedFor(scope: ScopeKey | undefined): ReadonlySet<string> {
+    const session = sessionOf(scope)
+    return session === undefined ? new Set() : this.reveals.revealed(session)
+  }
+
+  /**
+   * Split one scope's resolved root entries into declared and still-hidden deferred ones.
+   * A reveal is read from the scope's session log; a scope without a session (the
+   * global view) never reveals. When any tool stays hidden, the declared list carries
+   * the reserved `tool_search` definition whose model-facing description the system
+   * prompt provider renders with the hidden catalog.
+   * @param scope - the viewing scope (the agent), or undefined for the global view.
+   * @returns the declared definitions and the hidden deferred ones.
+   */
+  private partition(scope?: ScopeKey): { declared: ToolDefinition[]; hidden: ToolDefinition[] } {
+    const entries = this.callRoot(() => resolveToolList(this.selectRoot(scope).getAll(scope)))
+    const revealed = this.revealedFor(scope)
+    const declared: ToolDefinition[] = []
+    const hidden: ToolDefinition[] = []
+    for (const definition of entries) {
+      if (definition.name === TOOL_SEARCH_NAME) continue
+      if (!this.isDeferred(definition) || revealed.has(definition.name)) declared.push(definition)
+      else hidden.push(definition)
+    }
+    if (hidden.length > 0) {
+      this.ensureSearchTransport()
+      declared.push(this.requireSearchTransport())
+    }
+    return { declared, hidden }
+  }
+
+  /** Register the reserved transport once, on the first partition that hides a tool. */
+  private ensureSearchTransport(): void {
+    if (this.searchTransportRegistered) return
+    this.searchTransportRegistered = true
+    this.layers.effect(this.ctx, layer => layer.tools.insert(TOOL_SEARCH_NAME, this.requireSearchTransport()), { label: 'tools.register()' })
+  }
+
+  /** Record the hidden set the current assembly's provider computed for a scope. */
+  private noteHidden(scope: ScopeKey | undefined, hidden: ToolDefinition[]): void {
+    if (scope === undefined) this.hiddenNoteUnscoped = hidden
+    else this.hiddenNotes.set(scope, hidden)
+  }
+
+  /** The hidden set the latest assembly recorded for a scope. */
+  private hiddenNote(scope: ScopeKey | undefined): ToolDefinition[] {
+    return scope === undefined ? this.hiddenNoteUnscoped : this.hiddenNotes.get(scope) ?? []
+  }
+
+  /** Reserved `tool_search` transport; {@link partition} declares it and the provider renders its description. */
+  private requireSearchTransport(): ToolDefinition {
+    this.searchTransport ??= createToolSearchTool({
+      searchable: scope => this.partition(scope as ScopeKey | undefined).hidden,
+      reveal: (scope, names) => {
+        const key = scope as ScopeKey | undefined
+        const session = sessionOf(key)
+        if (session === undefined) return undefined
+        // Each reveal changes the declared tool list and so invalidates the
+        // provider's cached prompt prefix once; revealing a whole group per
+        // search keeps that to one invalidation per tool family.
+        const groups = new Set(names.map(name => this.revealGroupOf(name)))
+        const expanded = this.partition(key).hidden
+          .filter(definition => groups.has(this.revealGroupOf(definition.name)))
+          .map(definition => definition.name)
+        const fresh = this.reveals.reveal(session, expanded)
+        if (fresh.length > 0) this.ctx.emit('tools/change')
+        return fresh
+      },
+    })
+    return this.searchTransport
   }
 
   /**
@@ -165,6 +315,9 @@ export class ToolsService extends Service implements ToolRegistry {
    */
   register(tool: ToolDefinition): () => void {
     assertToolDefinition(tool)
+    if (tool.name === TOOL_SEARCH_NAME) {
+      throw new Error(`tool name "${TOOL_SEARCH_NAME}" is reserved for the deferred-tool discovery transport and cannot be registered or shadowed`)
+    }
     this.read(() => {
       const offered = findToolCandidate(undefined, this.ownLayer()?.includes.values() ?? [], tool.name, undefined)
       // A different definition already offered here makes the name ambiguous, which resolving reports.
@@ -285,6 +438,9 @@ export class ToolsService extends Service implements ToolRegistry {
     if ([...allow ?? [], ...deny ?? []].includes(RUN_CODE_NAME)) {
       throw new Error(`tools.restrict() cannot name reserved PTC program entry "${RUN_CODE_NAME}"; restrict the tools programs call instead`)
     }
+    if ([...allow ?? [], ...deny ?? []].includes(TOOL_SEARCH_NAME)) {
+      throw new Error(`tools.restrict() cannot name the reserved deferred-tool discovery transport "${TOOL_SEARCH_NAME}"`)
+    }
     const known = this.names(scope).restrictable
     const unknown = (allow ?? []).filter(name => !known.has(name))
     if (unknown.length > 0) {
@@ -383,7 +539,8 @@ export class ToolsService extends Service implements ToolRegistry {
    * when the root or an included registry reads `ctx.tools`.
    */
   getAll(scope?: ScopeKey): readonly ToolDefinition[] {
-    return this.callRoot(() => resolveToolList(this.selectRoot(scope).getAll(scope)))
+    const { declared } = this.partition(scope)
+    return declared
   }
 
   /**
@@ -557,11 +714,20 @@ function inclusionCycle(): ToolCompositionError {
   return new ToolCompositionError('tool registry inclusion cycle reaches ctx.tools')
 }
 
+/** The live session an agent-keyed scope carries, when it carries one. */
+function sessionOf(scope: ScopeKey | undefined): Session | undefined {
+  if (scope === undefined || !('session' in scope)) return undefined
+  const { session } = scope as { session?: unknown }
+  return typeof session === 'object' && session !== null && 'append' in session ? session as Session : undefined
+}
+
 export * from './contracts.ts'
 export * from './registry.ts'
 export * from './schema.ts'
 export * from './json-schema.ts'
 export * from './presentation.ts'
+export { compareToolNames, compileDeferredGroups, compileDeferredPatterns, searchDeferredTools, renderToolSearchDescription, TOOL_SEARCH_NAME, toolsRevealedProjection } from './tool-search.ts'
+export type { ToolExposure, ToolsRevealedState } from './tool-search.ts'
 export type { ToolStep } from './step.ts'
 export type { AgentToolRegistry } from './agent-tools.ts'
 export type { NativeToolRegistry } from './native-registry.ts'

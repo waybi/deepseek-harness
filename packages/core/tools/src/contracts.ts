@@ -52,10 +52,19 @@ export interface ToolGuidance {
   readonly retirement?: string
 }
 
+/** Model-visible exposure of one registered tool: deferred tools stay out of declarations until `tool_search` reveals them. */
+export type ToolExposure = 'direct' | 'deferred'
+
 /** A registered tool: its schema plus the execution function. */
 export interface ToolDefinition extends ToolSchema {
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
+  /**
+   * Model-visible exposure. `deferred` leaves the tool out of declared lists until the model
+   * reveals it through the reserved `tool_search` transport; an explicit value wins over the
+   * registry's `deferred` name patterns. `projectToolSchema()` never sends this to the model.
+   */
+  readonly exposure?: ToolExposure
   /**
    * Run one accepted call and return only its canonical lossless-JSON value.
    * Async work must observe or forward `exec.signal` and settle only after its
