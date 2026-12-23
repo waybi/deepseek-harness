@@ -23,7 +23,7 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import {
   SessionPersistence, SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
-  SessionAlreadyExistsError, SessionPersistenceNotFoundError,
+  SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError,
   SESSION_FORK_INHERITED_COUNT_MISMATCH, assertStoredId, checkForkSource, materializeCreateHeader, sessionFormatVersionRefusal,
   validateStoredEvents,
   type SessionAccess, type SessionHandle,
@@ -703,6 +703,55 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     signal?.throwIfAborted()
     return snapshots
+  }
+
+  /**
+   * Permanently delete one stored session's whole directory; see the seam
+   * contract. The directory holds every generation of the artifact, so one
+   * recursive removal erases the session without resolving which generation
+   * is current. The write claim is taken first, so an active writer (or a
+   * created-but-unmaterialized session) refuses with
+   * {@link SessionAlreadyOwnedError} before anything is touched; the claim
+   * is held only across the removal, so a concurrent `create` of the same id
+   * never observes a half-deleted artifact.
+   * @param id - the stored session to delete.
+   * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+   * @throws {SessionAlreadyOwnedError} while an active write handle holds the id.
+   */
+  async delete(id: SessionId): Promise<void> {
+    await this.ensureRootEncoding()
+    if (this.tracker.hasPending(id)) {
+      // A pending entry always belongs to an ACTIVE creator handle, whose
+      // close erases it; the claim is the session's committed existence.
+      throw new SessionAlreadyOwnedError(id)
+    }
+    this.tracker.claimWrite(id)
+    let dir: string | undefined
+    let lease: SessionWriteLease | undefined
+    try {
+      const selected = await this.findLog(id)
+      if (selected === undefined) throw new SessionPersistenceNotFoundError(id)
+      dir = dirname(selected.sourcePath)
+      // The cross-process lock serializes deletion with a writer in another
+      // process; a contended lock refuses as already owned, like the
+      // in-process claim above.
+      lease = await this.acquireLease(id, undefined, dir)
+      await rm(dir, { recursive: true, force: true })
+    } finally {
+      try { await lease?.release() } finally { this.tracker.releaseClaim(id) }
+    }
+    this.coldLogMemo.delete(id)
+    // Abort any in-flight historical preparation for this id so it cannot
+    // publish a successor generation into the removed directory.
+    const preparation = this.migrationPreparations.get(id)
+    if (preparation !== undefined) {
+      this.migrationPreparations.delete(id)
+      preparation.controller.abort()
+    }
+    for (const [path] of this.listedHeaders) {
+      if (dirname(path) === dir) this.listedHeaders.delete(path)
+    }
+    this.ctx.emit('session-persistence/deleted', id)
   }
 
   // --- handle-facing storage internals (package-private via the handle class below) ---

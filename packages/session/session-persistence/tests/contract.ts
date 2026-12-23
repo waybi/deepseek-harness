@@ -611,5 +611,53 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         await dispose()
       }
     })
+
+    it('delete removes the stored session and releases its id for reuse', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('delete-me', '/work')
+        const writer = await persistence.create(m)
+        await writer.append(oneTurnLog())
+        await writer.close()
+
+        await persistence.delete(m.id)
+        expect(await persistence.stat(m.id)).toBeUndefined()
+        expect((await persistence.list()).some(snapshot => snapshot.header.id === m.id)).toBe(false)
+        await expect(persistence.open(m.id, 'read')).rejects.toBeInstanceOf(SessionPersistenceNotFoundError)
+        await expect(persistence.delete(m.id)).rejects.toBeInstanceOf(SessionPersistenceNotFoundError)
+
+        const again = await persistence.create(m)
+        await again.append(oneTurnLog())
+        await again.close()
+        const reader = await persistence.open(m.id, 'read')
+        try {
+          expect(reader.header).toMatchObject(m)
+          expect((await reader.read()).events).toEqual(oneTurnLog())
+        } finally {
+          await reader.close()
+        }
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('delete refuses an active write handle and does not treat a read handle as ownership', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('delete-owned', '/work')
+        const writer = await persistence.create(m)
+        await writer.append(oneTurnLog())
+        await expect(persistence.delete(m.id)).rejects.toBeInstanceOf(SessionAlreadyOwnedError)
+        expect(await persistence.stat(m.id)).toBeDefined()
+        await writer.close()
+
+        const reader = await persistence.open(m.id, 'read')
+        await persistence.delete(m.id)
+        expect(await persistence.stat(m.id)).toBeUndefined()
+        await reader.close()
+      } finally {
+        await dispose()
+      }
+    })
   })
 }

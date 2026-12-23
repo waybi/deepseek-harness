@@ -247,6 +247,38 @@ export class SqliteSessionPersistence extends SessionPersistence {
   async flush(): Promise<void> { await this.sqlite.flush() }
 
   /**
+   * Permanently delete one stored session; see the seam contract. A
+   * database-backed session is removed by the store; a session still held
+   * only as a legacy JSONL artifact is removed by the JSONL backend.
+   * Routing cleanup runs after the owning backend commits, so a failure
+   * there never resurrects the session; the deleted event follows it.
+   * @param id - the stored session to delete.
+   * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+   * @throws {SessionAlreadyOwnedError} while an active write handle holds the id.
+   */
+  async delete(id: SessionId): Promise<void> {
+    await this.start()
+    if (await this.selected(id) === undefined) {
+      await this.jsonl.delete(id)
+      return
+    }
+    await this.sqlite.delete(id)
+    // The owning backend committed; a stale routing record would make the
+    // next listing refuse, so its removal is best-effort but reported.
+    this.publishedRoutes.delete(id)
+    await rm(this.markerPath(id), { force: true })
+      .catch((error: unknown) => { this.ctx.logger.warn(`SQLite routing record for deleted session "${id}" could not be removed: ${String(error)}`) })
+    if (await this.jsonl.hasStoredJsonl(id)) {
+      // An imported Session retains its legacy source bytes; leaving them
+      // would list and re-import a deleted Session. The JSONL backend emits
+      // the deleted event itself.
+      await this.jsonl.delete(id)
+    } else {
+      this.ctx.emit('session-persistence/deleted', id)
+    }
+  }
+
+  /**
    * Reclaim unused SQLite pages and truncate the WAL on an isolated worker connection.
    *
    * Explicit temporary design decision: kept internal to the SQLite provider rather than on `SessionPersistence`

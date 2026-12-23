@@ -518,6 +518,7 @@ describe('provider reports', () => {
     const persistence = new SqliteSessionPersistence(ctx, ctx, { root: directory }, {
       hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
       prepare: async () => { throw new Error('no legacy history') },
+      delete: async () => {},
     })
     const warnings = () => warn.mock.calls.map(([message]) => String(message))
     return { root: directory, ctx, persistence, warnings }

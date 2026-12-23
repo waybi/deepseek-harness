@@ -593,6 +593,10 @@ describe('SessionObservationReader cold path', () => {
       list(): Promise<readonly SessionPersistenceSnapshot[]> {
         return Promise.resolve([])
       }
+
+      delete(): Promise<void> {
+        return Promise.resolve()
+      }
     }
 
     const ctx = await readerContext()

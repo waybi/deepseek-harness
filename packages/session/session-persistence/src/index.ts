@@ -139,6 +139,18 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     sessionPersistence: SessionPersistence
   }
+
+  interface Events {
+    /**
+     * A stored session was permanently deleted through
+     * {@link SessionPersistence.delete}; emitted once, after its artifact is
+     * removed. Derived indexes subscribe and drop the id; the persistence
+     * provider never reaches into them.
+     * @param id - the deleted session id.
+     * @mode emit
+     */
+    'session-persistence/deleted'(id: SessionId): void
+  }
 }
 
 /**
@@ -239,6 +251,21 @@ export abstract class SessionPersistence extends Service {
    * @returns one snapshot per stored session.
    */
   abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
+
+  /**
+   * Permanently delete one stored session and its artifact. Delete takes the
+   * session's write ownership for the duration of the removal, so it never
+   * races a mutation on the same id: an active write handle — including the
+   * creator handle of a created-but-unmaterialized session — rejects the
+   * delete; close that handle first. Read handles hold no claim and do not
+   * block a delete. After resolution the id behaves as unknown to every
+   * operation, and `create` may reuse it. Emits `session-persistence/deleted`
+   * after the artifact is removed.
+   * @param id - the stored session to delete.
+   * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+   * @throws {SessionAlreadyOwnedError} while an active write handle holds the id.
+   */
+  abstract delete(id: SessionId): Promise<void>
 }
 
 export default SessionPersistence

@@ -4622,6 +4622,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'options', description: 'optional cancellation.' }],
         returns: 'one snapshot per stored session.',
       },
+      {
+        signature: 'abstract delete(id: SessionId): Promise<void>',
+        description: 'Permanently delete one stored session and its artifact. Delete takes the session\'s write ownership for the duration of the removal, so it never races a mutation on the same id: an active write handle — including the creator handle of a created-but-unmaterialized session — rejects the delete; close that handle first. Read handles hold no claim and do not block a delete. After resolution the id behaves as unknown to every operation, and `create` may reuse it. Emits `session-persistence/deleted` after the artifact is removed.',
+        parameters: [{ name: 'id', description: 'the stored session to delete.' }],
+        throws: ['{SessionPersistenceNotFoundError} when the session does not exist.', '{SessionAlreadyOwnedError} while an active write handle holds the id.'],
+      },
     ],
   },
   {
@@ -6402,6 +6408,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the complete resulting archive set.',
       },
       {
+        signature: '@Remote(\'deleteSession\') deleteSession(request: WorkspaceDeleteSessionRequest): Promise<WorkspaceDeleteSessionValue>',
+        description: 'Permanently delete one Session\'s stored log. With `stopActivity` the Host stops the Session\'s running work and disposes its live Agent before the irreversible removal; otherwise a Session with running work is refused.',
+        parameters: [{ name: 'request', description: 'Session identity and whether to stop its running work.' }],
+        returns: 'deletion confirmation.',
+      },
+      {
         signature: '@Remote(\'unarchiveSession\') unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue>',
         description: 'Restore one archived Session to Workspace grouping surfaces.',
         parameters: [{ name: 'request', description: 'Session identity to unarchive.' }],
@@ -6542,6 +6554,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Unarchive one session durably by dropping it from the registry-global archive set; the accounting slot was never touched, so the session returns to its recorded position. Unarchiving runs no session-existence check because removing an id cannot introduce an unknown one, so an entry whose session is gone still resolves. An id that is not archived resolves without writing.',
         parameters: [{ name: 'sessionId', description: 'The session to unarchive.' }],
         returns: 'resolution after durability.',
+      },
+      {
+        signature: 'deleteSession(sessionId: SessionId, options: DeleteSessionOptions = {}): Promise<void>',
+        description: 'Permanently delete one session\'s stored log. The session must exist (live or in session persistence); its workspace accounting is irrelevant. Without `stopActivity` the session must also be inactive: the `workspace/session-activity` waterfall is asked once and any reported activity rejects with WorkspaceActiveSessionError before anything is removed. With `stopActivity` the running work is stopped, the session\'s live Agent is disposed to release its write handle, and the stored log is removed. Deletion is irreversible; the `session-persistence/deleted` event the backend emits drives this registry\'s own index/account/archive cleanup.',
+        parameters: [{ name: 'sessionId', description: 'The session to delete.' }, { name: 'options', description: 'Whether running work is stopped and the Agent disposed.' }],
+        returns: 'resolution after the stored log is gone.',
       },
       {
         signature: 'pinSession(sessionId: SessionId): Promise<void>',
@@ -7209,6 +7227,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'Original Session receiving the reminder.' }],
   },
   {
+    name: 'session-persistence/deleted',
+    mode: 'emit',
+    signature: '\'session-persistence/deleted\'(id: SessionId): void',
+    summary: 'A stored session was permanently deleted through SessionPersistence.delete; emitted once, after its artifact is removed.',
+    description: 'A stored session was permanently deleted through SessionPersistence.delete; emitted once, after its artifact is removed. Derived indexes subscribe and drop the id; the persistence provider never reaches into them.',
+    parameters: [{ name: 'id', description: 'the deleted session id.' }],
+  },
+  {
     name: 'session-telemetry/record',
     mode: 'waterfall',
     signature: '\'session-telemetry/record\'(record: SessionTelemetryRecord, next: () => SessionTelemetryRecord): SessionTelemetryRecord',
@@ -7455,6 +7481,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Admit optional follow-up work after durable archival and any stop requests.',
     description: 'Admit optional follow-up work after durable archival and any stop requests. Dispatched inside the registry\'s write queue: a listener registers its work and returns, and runs the work and any unbounded I/O afterwards. Listener failures are logged without undoing archival. Listeners own and drain their background work.',
     parameters: [{ name: 'request', description: 'newly archived Session; repeated archive requests do not dispatch.' }],
+  },
+  {
+    name: 'workspace/session-dispose',
+    mode: 'parallel',
+    signature: '\'workspace/session-dispose\'(request: SessionActivityRequest): Promise<void> | void',
+    summary: 'Dispose the live Agent of a session that is about to be permanently deleted, releasing its in-process write handle so `sessionPersistence.delete` can claim write ownership.',
+    description: 'Dispose the live Agent of a session that is about to be permanently deleted, releasing its in-process write handle so `sessionPersistence.delete` can claim write ownership. Dispatched only from `deleteSession` with `stopActivity`, after the stop event. A provider disposes the owned handle it captured at create/resume; a session with no live Agent needs no provider. Listener failures reject the delete rather than leaving a half-deleted session behind.',
+    parameters: [{ name: 'request', description: 'the session being deleted.' }],
   },
   {
     name: 'workspace/session-stop',
@@ -8667,6 +8701,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'DeepSeekLlmApiJson',
     declaration: 'export type DeepSeekLlmApiJson = null | boolean | number | string | DeepSeekLlmApiJson[] | {\n    [key: string]: DeepSeekLlmApiJson;\n};',
+  },
+  {
+    name: 'DeleteSessionOptions',
+    declaration: 'export interface DeleteSessionOptions {\n    readonly stopActivity?: boolean;\n}',
   },
   {
     name: 'DeliveryRetentionBounds',
@@ -14267,6 +14305,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspaceDeleteRequest',
     declaration: 'export interface WorkspaceDeleteRequest {\n    readonly workspaceId: WorkspaceId;\n}',
+  },
+  {
+    name: 'WorkspaceDeleteSessionRequest',
+    declaration: 'export interface WorkspaceDeleteSessionRequest {\n    readonly sessionId: SessionId;\n    readonly stopActivity?: boolean;\n}',
+  },
+  {
+    name: 'WorkspaceDeleteSessionValue',
+    declaration: 'export interface WorkspaceDeleteSessionValue {\n    readonly deleted: true;\n}',
   },
   {
     name: 'WorkspaceDeleteValue',

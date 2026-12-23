@@ -136,6 +136,11 @@ class TracePersistence extends SessionPersistence {
     TracePersistence.afterList?.()
     return Promise.resolve(result)
   }
+
+  async delete(id: SessionIdType): Promise<void> {
+    if (!TracePersistence.entries.has(id)) throw new SessionPersistenceNotFoundError(id)
+    TracePersistence.entries.delete(id)
+  }
 }
 
 async function queryContext(): Promise<Context> {

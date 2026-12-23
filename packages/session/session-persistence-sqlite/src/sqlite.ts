@@ -1056,12 +1056,18 @@ export class SqliteStore {
     }
   }
 
+  /** Hold only the database-wide Session lease, without touching the legacy artifact directory. */
+  private acquireDatabaseLease(id: SessionId): Promise<{ release(): Promise<void> }> {
+    return this.database().then(async () => {
+      const database = await realpath(this.path)
+      const directory = join(`${database}.session-locks`, createHash('sha256').update(id).digest('hex'))
+      return SessionWriteLease.acquire(directory, id)
+    })
+  }
+
   /** Hold both database-wide Session ownership and the root's artifact/creation guards. */
   private async acquireWriteLease(header: SessionHeader, created: boolean): Promise<{ release(): Promise<void> }> {
-    await this.database()
-    const database = await realpath(this.path)
-    const directory = join(`${database}.session-locks`, createHash('sha256').update(header.id).digest('hex'))
-    const shared = await SessionWriteLease.acquire(directory, header.id)
+    const shared = await this.acquireDatabaseLease(header.id)
     let artifact: { release(): Promise<void> }
     try {
       artifact = created
@@ -1323,6 +1329,74 @@ export class SqliteStore {
     await this.commit(db, () => { this.ensureRow(db, header) })
     this.pendingCreates.delete(header.id)
     await this.route(header.id)
+  }
+
+  /**
+   * Permanently remove one Session; see the seam contract. The Session row
+   * goes first, then the walk retires each Segment no other Session reaches:
+   * the head, then each ancestor while no fork child still descends from it.
+   * Shared ancestors stay, so a fork keeps its inherited prefix. Derived
+   * rows keyed by the retired Segments go with them; a cold archive file
+   * follows its locator. The database-wide Session lease is held across the
+   * removal, so another process writing the same Session refuses the delete. Routing and
+   * cache cleanup run only after the commit, and the caller emits the
+   * deleted event.
+   * @param id - the stored session to delete.
+   * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+   * @throws {SessionAlreadyOwnedError} while an active write handle holds the id.
+   */
+  async delete(id: SessionId): Promise<void> {
+    this.check()
+    if (this.pendingCreates.has(id)) throw new SessionAlreadyOwnedError(id)
+    if (this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
+    if (!await this.exists()) throw new SessionPersistenceNotFoundError(id)
+    const db = await this.database()
+    this.check()
+    const headerRow = this.row(db, id)
+    if (headerRow === undefined) throw new SessionPersistenceNotFoundError(id)
+    // The database-wide Session lease serializes deletion with a writer in
+    // another process; a contended lock refuses as already owned, like the
+    // in-process writer check above. No legacy artifact directory is touched.
+    const lease = await this.acquireDatabaseLease(id)
+    let archiveName: string | undefined
+    try {
+      await this.waitForCompaction()
+      this.check()
+      await this.commit(db, () => {
+        this.check()
+        if (this.creating.has(id)) throw new SessionAlreadyOwnedError(id)
+        if (this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
+        const current = this.row(db, id)
+        if (current === undefined) throw new SessionPersistenceNotFoundError(id)
+        const cold = this.coldRow(db, id)
+        if (cold !== undefined) archiveName = cold.archive
+        this.statement(db, 'store/delete-session').run(id)
+        let segment: number | undefined = current.head_segment_id
+        while (segment !== undefined) {
+          const parentRow = this.statement(db, 'store/segment-parent').get(segment) as { parent_id: number | null } | undefined
+          const parent = parentRow?.parent_id ?? undefined
+          if (!this.isDeletable(db, segment)) break
+          this.derived.deleteSegment(db, segment)
+          this.statement(db, 'store/delete-events').run(segment)
+          this.statement(db, 'store/delete-segment-paths').run(segment)
+          this.statement(db, 'cold/forget').run(segment)
+          this.statement(db, 'store/delete-segment').run(segment)
+          segment = parent
+        }
+      })
+    } finally {
+      await lease.release()
+    }
+    // The commit is authoritative; routing and cache cleanup follow it in
+    // the provider, so a cleanup failure never resurrects the Session.
+    this.chains.delete(id)
+    if (archiveName !== undefined) await this.removeArchive(archiveName)
+  }
+
+  /** Whether one Segment is exclusively owned now: no Session heads it and no Segment descends from it. */
+  private isDeletable(db: DatabaseSync, segment: number): boolean {
+    const row = this.statement(db, 'store/deletable-segment').get(segment, segment) as { deletable: number } | undefined
+    return row?.deletable === 1
   }
 
   /**

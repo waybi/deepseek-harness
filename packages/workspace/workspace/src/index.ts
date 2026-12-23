@@ -349,6 +349,17 @@ export class WorkspaceRegistry extends Service {
     this.validateStoredState(this.requireState())
     this.rebuildEntities()
     this.reportFilteredCandidates()
+    // A permanent session delete removes the artifact first; this registry
+    // then drops every durable reference to the id so no projection can
+    // resurrect it. Cleanup is idempotent, so a repeated event is a no-op.
+    this.ctx.effect(
+      () => this.ctx.on('session-persistence/deleted', (id: SessionId) => {
+        void this.forgetDeletedSession(id).catch((error: unknown) => {
+          this.ctx.logger.warn(`workspace: cleaning up deleted session '${id}' failed: ${String(error)}`)
+        })
+      }),
+      'workspace.forgetDeletedSession',
+    )
   }
 
   /**
@@ -678,6 +689,33 @@ export class WorkspaceRegistry extends Service {
       if (!state.pinnedSessionIds.includes(sessionId)) return
       await this.setState({
         ...state,
+        pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
+      })
+    })
+  }
+
+  /**
+   * Drop every durable reference to a permanently deleted session: its
+   * archive and pin entries, its workspace accounting, and its header-index
+   * entries. Runs on the registry write queue so it serializes against
+   * concurrent archive/pin writes; a session the registry never knew is a
+   * no-op. The stored log is already gone when this runs, so nothing here
+   * re-reads persistence for the id.
+   */
+  private forgetDeletedSession(sessionId: SessionId): Promise<void> {
+    return this.enqueueOperation(async () => {
+      this.headers.delete(sessionId)
+      this.sessionPaths.delete(sessionId)
+      this.missingSessionPaths.delete(sessionId)
+      this.invalidSessionPaths.delete(sessionId)
+      for (const entity of this.entities.values()) await entity.detachSession(sessionId)
+      const state = this.requireState()
+      const archived = state.archivedSessionIds.includes(sessionId)
+      const pinned = state.pinnedSessionIds.includes(sessionId)
+      if (!archived && !pinned) return
+      await this.setState({
+        ...state,
+        archivedSessionIds: state.archivedSessionIds.filter(id => id !== sessionId),
         pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
       })
     })

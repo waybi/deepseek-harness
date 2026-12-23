@@ -1738,3 +1738,44 @@ describe('permanent delete with a live write owner', () => {
     expect(deleteSpy).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('permanent delete cleanup', () => {
+  it('drops the header index, workspace accounting, archive entry, and pin when persistence reports deletion', async () => {
+    const dir = await makeDir('delete-cleanup')
+    const archived = header('deleted-archived', dir, 100)
+    const pinned = header('deleted-pinned', dir, 101)
+    const result = await harness({ sessions: [archived, pinned] })
+    try {
+      const workspace = result.registry.list()[0]!
+      expect(workspace.sessionIds).toEqual([pinned.id, archived.id])
+      await result.registry.archiveSession(archived.id)
+      await result.registry.pinSession(pinned.id)
+
+      result.ctx.emit('session-persistence/deleted', archived.id)
+      result.ctx.emit('session-persistence/deleted', pinned.id)
+      await vi.waitFor(() => {
+        expect(result.registry.archivedSessionIds).toEqual([])
+        expect(result.registry.pinnedSessionIds).toEqual([])
+        expect(workspace.sessionIds).toEqual([])
+      })
+
+      const restarted = await harness({ pool: result.pool, sessions: [] })
+      try {
+        expect(restarted.registry.archivedSessionIds).toEqual([])
+        expect(restarted.registry.pinnedSessionIds).toEqual([])
+        expect(restarted.registry.list()[0]?.sessionIds).toEqual([])
+      } finally { await restarted.ctx.fiber.dispose() }
+    } finally { await result.ctx.fiber.dispose() }
+  })
+
+  it('treats an unknown deleted id as a no-op', async () => {
+    const result = await harness({ sessions: [] })
+    try {
+      result.ctx.emit('session-persistence/deleted', brandString<SessionId>('never-known'))
+      await vi.waitFor(() => {
+        expect(result.registry.archivedSessionIds).toEqual([])
+        expect(result.registry.pinnedSessionIds).toEqual([])
+      })
+    } finally { await result.ctx.fiber.dispose() }
+  })
+})

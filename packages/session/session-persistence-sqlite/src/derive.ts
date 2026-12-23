@@ -231,6 +231,23 @@ export class DerivedTables {
   }
 
   /**
+   * Drop every derived row of one Segment inside the caller's deletion
+   * transaction. The table names come from trusted package derivations, so
+   * the statements stay inline like {@link insert}.
+   * @param db - open database inside an immediate transaction.
+   * @param segment - Segment whose derived rows are removed.
+   */
+  deleteSegment(db: DatabaseSync, segment: number): void {
+    for (const derivation of this.derivations) {
+      try { db.prepare(`DELETE FROM ${derivation.name} WHERE segment_id = ?`).run(segment) }
+      catch (error: unknown) {
+        if (!db.isTransaction) throw error
+        this.fail({ kind: 'row', derivation: derivation.name, seq: -1, segment, error })
+      }
+    }
+  }
+
+  /**
    * Derive one bounded run of stored events for the tables that are behind,
    * inside the caller's write transaction. A stored event that cannot be decoded
    * is reported and passed over.

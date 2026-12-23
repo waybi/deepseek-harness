@@ -1,12 +1,12 @@
 /** Confirmation for permanently deleting a Session and stopping its running work. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { SessionActivity } from '@deepseek-ai/dsh-api-workspace-controller/client'
 // Type-only: the family keys each provider merges; a key this program did not compile takes the generic line.
 import type {} from '@deepseek-ai/dsh-agent/types'
 import type {} from '@deepseek-ai/dsh-jobs/view'
 import type {} from '@deepseek-ai/dsh-schedule/client'
 import type {} from '@deepseek-ai/dsh-subagent/client'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   SessionDeleteConfirmInjected, SessionDeleteConfirmProps, SessionDeleteConfirmRequest,
 } from '../contract/slots.ts'
@@ -44,11 +44,11 @@ function DeleteConfirmForm({ request, stopAndDeleteSession, onSettle, t }: {
 }) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const close = () => {
+  const close = useCallback((): void => {
     if (deleting) return
     onSettle()
-  }
-  const confirm = () => {
+  }, [deleting, onSettle])
+  const confirm = useCallback((): void => {
     setDeleting(true)
     setError(null)
     stopAndDeleteSession(request.sessionId).then(() => {
@@ -58,7 +58,7 @@ function DeleteConfirmForm({ request, stopAndDeleteSession, onSettle, t }: {
       setDeleting(false)
       setError(reason instanceof Error ? reason.message : String(reason))
     })
-  }
+  }, [onSettle, request.sessionId, stopAndDeleteSession])
   return (
     <Modal
       open
