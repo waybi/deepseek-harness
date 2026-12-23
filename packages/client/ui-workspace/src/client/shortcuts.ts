@@ -53,6 +53,7 @@ export function createWorkspaceShortcutControls(): WorkspaceShortcutControls {
  * @param navigation - session creation and forking from the pointer controls' navigation service.
  * @param controls - browser-owned opening requests.
  * @param archiveSession - shared archive action, including running-work confirmation and notices.
+ * @param deleteSession - shared delete action, including running-work confirmation and notices.
  * @param reportForkFailure - publish a classified failure through the frame-wide notice channel.
  * @param markSession - shared reading action; only failed writes raise a notice.
  */
@@ -61,6 +62,7 @@ export function installWorkspaceShortcuts(
   navigation: Pick<UiWorkspace, 'startSession' | 'forkSession'>,
   controls: ReturnType<typeof createWorkspaceShortcutControls>,
   archiveSession: (sessionId: SessionId) => void,
+  deleteSession: (sessionId: SessionId) => void,
   reportForkFailure: (reason: 'unavailable' | 'failed') => void,
   markSession: (sessionId: SessionId, unread: boolean) => void,
 ): void {
@@ -115,6 +117,13 @@ export function installWorkspaceShortcuts(
     return target === undefined ? { status: 'blocked', reason: t('shortcut.noSession') }
       : { status: 'handled', run: () => {
         archiveSession(target.id)
+      } }
+  })
+  register('session.delete', () => t('menu.deleteSession'), ['delete session'], 'KeyD', ['primary'], ['primary', 'alt'], () => {
+    const target = current()
+    return target === undefined ? { status: 'blocked', reason: t('shortcut.noSession') }
+      : { status: 'handled', run: () => {
+        deleteSession(target.id)
       } }
   })
   ctx.effect(() => ctx.shortcuts.register({

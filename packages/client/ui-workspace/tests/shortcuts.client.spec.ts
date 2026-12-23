@@ -57,14 +57,15 @@ async function bench(runtime: 'web' | 'desktop' = 'desktop', platform: ShortcutP
   locale.setLocale('en')
   ctx.provide('locale', locale)
   const navigation = {
-    startSession: vi.fn(), forkSession: vi.fn(async () => 'fork-child' as SessionId), archiveSession: vi.fn(async (_sessionId: SessionId) => {}),
+    startSession: vi.fn(), forkSession: vi.fn(async () => 'fork-child' as SessionId),
+    archiveSession: vi.fn(async (_sessionId: SessionId) => {}), deleteSession: vi.fn(async (_sessionId: SessionId) => {}),
   }
   const controls = createWorkspaceShortcutControls()
   const reportForkFailure = vi.fn()
   const markSession = vi.fn()
   const fiber = ctx.plugin((scoped) => {
     installWorkspaceShortcuts(scoped, navigation, controls,
-      (id) => { void navigation.archiveSession(id) }, reportForkFailure, markSession)
+      (id) => { void navigation.archiveSession(id) }, (id) => { void navigation.deleteSession(id) }, reportForkFailure, markSession)
   })
   await fiber.await()
   const select = (id: string) => { list.set({ ...list.getSnapshot(), byId: {
@@ -80,7 +81,7 @@ describe('workspace shortcut ownership', () => {
   it('refuses rename and archive without a selected Session and keeps a busy picker closed', async () => {
     const b = await bench()
     b.select('none')
-    for (const id of ['session.rename', 'session.archive']) {
+    for (const id of ['session.rename', 'session.archive', 'session.delete']) {
       expect(b.commands.get(id)!.resolve(context)).toMatchObject({ status: 'blocked', reason: en['shortcut.noSession'] })
     }
     b.controls.directoryBusy(true)
@@ -89,7 +90,7 @@ describe('workspace shortcut ownership', () => {
   })
   it.each([
     ['session.new', 'KeyN'], ['session.search', 'KeyK'], ['workspace.add', 'KeyO'],
-    ['session.rename', 'KeyG'], ['session.fork', 'KeyF'], ['session.archive', 'KeyA'],
+    ['session.rename', 'KeyG'], ['session.fork', 'KeyF'], ['session.archive', 'KeyA'], ['session.delete', 'KeyD'],
   ])('allows %s from the drawer and blocks it behind another dialog', async (id, code) => {
     const b = await bench('web')
     const gesture = key(code, { alt: code !== 'KeyF', shift: code === 'KeyF' })
@@ -101,13 +102,13 @@ describe('workspace shortcut ownership', () => {
   it('registers commands with Desktop and Web defaults and removes registrations with the plugin', async () => {
     const b = await bench()
     expect(b.registry.catalog.getSnapshot().map(row => row.id)).toEqual([
-      'session.new', 'session.search', 'workspace.add', 'session.rename', 'session.fork', 'session.archive',
+      'session.new', 'session.search', 'workspace.add', 'session.rename', 'session.fork', 'session.archive', 'session.delete',
       'session.toggleRead',
     ])
     expect(b.registry.catalog.getSnapshot().every(row => row.keys.length > 0)).toBe(true)
     const web = await bench('web')
     expect(web.registry.catalog.getSnapshot().map(row => row.aria)).toEqual([
-      'Alt+Meta+N', 'Alt+Meta+K', 'Alt+Meta+O', 'Alt+Meta+G', 'Shift+Meta+F', 'Alt+Meta+A',
+      'Alt+Meta+N', 'Alt+Meta+K', 'Alt+Meta+O', 'Alt+Meta+G', 'Shift+Meta+F', 'Alt+Meta+A', 'Alt+Meta+D',
       'Shift+Meta+U',
     ])
     await b.fiber.dispose()
@@ -172,7 +173,7 @@ describe('workspace shortcut ownership', () => {
 
   it('captures rename and archive targets while the main Session changes', async () => {
     const b = await bench()
-    for (const command of ['session.rename', 'session.archive']) {
+    for (const command of ['session.rename', 'session.archive', 'session.delete']) {
       b.select('a')
       const resolution = b.commands.get(command)!.resolve(context)
       b.select('b')
@@ -181,6 +182,7 @@ describe('workspace shortcut ownership', () => {
     }
     expect(b.controls.state.getSnapshot().renameTarget).toEqual({ sessionId: 'a', currentTitle: 'a' })
     expect(b.navigation.archiveSession).toHaveBeenCalledWith('a')
+    expect(b.navigation.deleteSession).toHaveBeenCalledWith('a')
   })
 
   it('leaves loaded history unchanged when commands mount, Sessions change, or Fork runs', async () => {
